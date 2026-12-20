@@ -1,0 +1,85 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile isolated per user",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner" },
+        "displayName": { "type": "string", "description": "User display name" },
+        "email": { "type": "string", "description": "User email address (optional)" },
+        "photoUrl": { "type": "string", "description": "Profile avatar URL (optional)" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on last update (FieldValue.serverTimestamp())" }
+      },
+      "required": ["userId", "displayName", "createdAt", "updatedAt"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Per-user Zerion AI appearance, language, voice, and privacy preferences",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner" },
+        "themeMode": { "type": "string", "enum": ["DARK", "LIGHT", "SYSTEM"] },
+        "language": { "type": "string", "enum": ["ENGLISH", "URDU", "ROMAN_URDU"] },
+        "textSize": { "type": "string", "enum": ["SMALL", "NORMAL", "LARGE"] },
+        "voiceEnabled": { "type": "boolean" },
+        "speechRate": { "type": "number" },
+        "voicePitch": { "type": "number" },
+        "selectedVoiceName": { "type": "string" },
+        "saveHistory": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update (FieldValue.serverTimestamp())" }
+      },
+      "required": ["userId", "themeMode", "language", "textSize", "voiceEnabled", "speechRate", "voicePitch", "saveHistory", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "An independent multi-turn AI chat conversation belonging to a user",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner" },
+        "title": { "type": "string", "description": "Conversation title (1..120 chars)" },
+        "lastMessagePreview": { "type": "string", "description": "Short preview snippet of the most recent message" },
+        "messageCount": { "type": "integer", "description": "Total messages in this conversation" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation (FieldValue.serverTimestamp())" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update (FieldValue.serverTimestamp())" }
+      },
+      "required": ["userId", "title", "lastMessagePreview", "messageCount", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Single message turn inside a user's conversation",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner" },
+        "conversationId": { "type": "string", "description": "Parent conversation document ID" },
+        "role": { "type": "string", "enum": ["user", "model"] },
+        "text": { "type": "string", "description": "Message text content (markdown supported)" },
+        "attachmentName": { "type": "string", "description": "Optional attached file or image name" },
+        "attachmentMimeType": { "type": "string", "description": "Optional attached MIME type" },
+        "hasImage": { "type": "boolean", "description": "Whether an image was attached to this turn" },
+        "modelUsed": { "type": "string", "description": "Optional Gemini model identifier that generated the reply" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation (FieldValue.serverTimestamp())" }
+      },
+      "required": ["userId", "conversationId", "role", "text", "hasImage", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/profile/{docId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profile document"
+    },
+    "/users/{userId}/settings/{docId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "User preferences and settings document"
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "User-scoped conversation metadata documents"
+    },
+    "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "User-scoped ordered chat messages inside a conversation"
+    }
+  }
+}
