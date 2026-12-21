@@ -680,7 +680,9 @@ fun ErrorBanner(
     message: String,
     canRetry: Boolean,
     onRetry: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
 ) {
     Surface(
         modifier = Modifier
@@ -690,32 +692,50 @@ fun ErrorBanner(
         color = MaterialTheme.colorScheme.errorContainer,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f))
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
-                modifier = Modifier.weight(1f)
-            )
-            if (canRetry) {
-                TextButton(
-                    onClick = onRetry,
-                    contentPadding = PaddingValues(horizontal = 10.dp),
-                    modifier = Modifier.testTag("retry_button")
-                ) {
-                    Text("Retry", color = MaterialTheme.colorScheme.error)
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Dismiss error",
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
-            IconButton(onClick = onDismiss) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Dismiss error",
-                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.size(18.dp)
-                )
+            if (canRetry || (!actionLabel.isNullOrBlank() && onAction != null)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!actionLabel.isNullOrBlank() && onAction != null) {
+                        TextButton(
+                            onClick = onAction,
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier.testTag("error_action_button")
+                        ) {
+                            Text(actionLabel, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    if (canRetry) {
+                        TextButton(
+                            onClick = onRetry,
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier.testTag("retry_button")
+                        ) {
+                            Text("Retry", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
             }
         }
     }

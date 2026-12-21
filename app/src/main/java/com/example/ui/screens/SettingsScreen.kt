@@ -32,9 +32,13 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -65,11 +69,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.AppLanguage
 import com.example.data.AppTextSize
 import com.example.data.AppThemeMode
 import com.example.data.UserSettings
+import com.example.firebase.clearUserAppCheckDebugToken
+import com.example.firebase.generateAppCheckDebugToken
+import com.example.firebase.getActiveAppCheckMode
+import com.example.firebase.getSavedUserAppCheckToken
+import com.example.firebase.saveUserAppCheckDebugToken
 import com.example.voice.VoiceUiState
 
 @Composable
@@ -85,7 +99,8 @@ fun SettingsScreen(
     onTestVoice: () -> Unit,
     onDeleteAllHistory: () -> Unit,
     onSignOut: () -> Unit,
-    onSignInClick: () -> Unit = {}
+    onSignInClick: () -> Unit = {},
+    onRestartApp: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -449,6 +464,10 @@ fun SettingsScreen(
                     }
                 }
 
+                if (BuildConfig.DEBUG) {
+                    AppCheckDebugCard(onRestartApp = onRestartApp)
+                }
+
                 // Logout
                 OutlinedButton(
                     onClick = onSignOut,
@@ -520,6 +539,121 @@ private fun SettingsSectionCard(
                 )
             }
             content()
+        }
+    }
+}
+
+@Composable
+private fun AppCheckDebugCard(onRestartApp: () -> Unit) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var activeMode by remember { mutableStateOf(getActiveAppCheckMode(context)) }
+    var tokenInput by remember { mutableStateOf(getSavedUserAppCheckToken(context).orEmpty()) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var isError by remember { mutableStateOf(false) }
+
+    SettingsSectionCard(
+        icon = Icons.Outlined.VerifiedUser,
+        title = "App Check Setup (Real Phone)"
+    ) {
+        Text(
+            text = "Active Mode: $activeMode",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "If AI chat shows an App Check error on a GitHub-built APK:\n" +
+                "1. Tap Generate & Copy below.\n" +
+                "2. Open console.firebase.google.com → project gen-lang-client-0354008241 → App Check → Apps → com.aistudio.zerionai.kxqrmz → ⋮ Manage debug tokens → Add debug token.\n" +
+                "3. Paste the token there and save, then tap Save & Restart below.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = tokenInput,
+            onValueChange = {
+                tokenInput = it
+                statusMessage = null
+            },
+            label = { Text("Debug Token (UUID)") },
+            placeholder = { Text("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx") },
+            singleLine = true,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("app_check_token_input")
+        )
+        Spacer(Modifier.height(10.dp))
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    val fresh = generateAppCheckDebugToken()
+                    tokenInput = fresh
+                    clipboard.setText(AnnotatedString(fresh))
+                    isError = false
+                    statusMessage = "New token generated & copied! Add it in Firebase Console first, then tap Save & Restart."
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("generate_app_check_token_button")
+            ) {
+                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Generate & Copy Token", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Button(
+                onClick = {
+                    val res = saveUserAppCheckDebugToken(context, tokenInput)
+                    if (res.isSuccess) {
+                        activeMode = getActiveAppCheckMode(context)
+                        isError = false
+                        statusMessage = "Saved! Restarting app..."
+                        onRestartApp()
+                    } else {
+                        isError = true
+                        statusMessage = res.exceptionOrNull()?.message ?: "Invalid token."
+                    }
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("save_app_check_token_button")
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Save & Restart App", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (activeMode == "Custom Debug Token") {
+            Spacer(Modifier.height(6.dp))
+            TextButton(
+                onClick = {
+                    clearUserAppCheckDebugToken(context)
+                    tokenInput = ""
+                    activeMode = getActiveAppCheckMode(context)
+                    isError = false
+                    statusMessage = "Cleared. Restarting app..."
+                    onRestartApp()
+                },
+                modifier = Modifier.testTag("reset_app_check_token_button")
+            ) {
+                Text("Reset to Auto")
+            }
+        }
+        if (!statusMessage.isNullOrBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = statusMessage.orEmpty(),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary
+            )
         }
     }
 }

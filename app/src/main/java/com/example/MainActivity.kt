@@ -396,7 +396,16 @@ private fun ZerionAppSession(
                             signOut(credentialManager, scope)
                         }
                     },
-                    onSignInClick = triggerGoogleSignIn
+                    onSignInClick = triggerGoogleSignIn,
+                    onRestartApp = {
+                        val relaunch = context.packageManager.getLaunchIntentForPackage(context.packageName)
+                            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                        if (relaunch != null) {
+                            context.startActivity(relaunch)
+                        }
+                        (context as? Activity)?.finishAffinity()
+                        kotlin.system.exitProcess(0)
+                    }
                 )
             }
             AppScreen.CHAT -> {
@@ -545,6 +554,7 @@ private fun ZerionAppSession(
 
                                         if (streamState is StreamState.Error) {
                                             val err = streamState as StreamState.Error
+                                            val isAppCheck = err.message.contains("App Check", ignoreCase = true)
                                             item(key = "error_banner") {
                                                 ErrorBanner(
                                                     message = err.message,
@@ -556,7 +566,13 @@ private fun ZerionAppSession(
                                                             viewModel.sendMessage(overridePrompt = retry)
                                                         }
                                                     },
-                                                    onDismiss = viewModel::dismissError
+                                                    onDismiss = viewModel::dismissError,
+                                                    actionLabel = if (isAppCheck) "Fix" else null,
+                                                    onAction = if (isAppCheck) {
+                                                        { viewModel.navigateTo(AppScreen.SETTINGS) }
+                                                    } else {
+                                                        null
+                                                    }
                                                 )
                                             }
                                         }
