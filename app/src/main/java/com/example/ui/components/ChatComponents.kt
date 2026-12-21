@@ -90,6 +90,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.ChatMessage
 import com.example.data.PendingAttachment
@@ -175,7 +176,7 @@ fun ZerionTopBar(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "Gemini Powered",
+                    text = "Gemini Powered · v${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary
                 )

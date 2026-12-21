@@ -32,7 +32,7 @@ class ZerionFeaturesTest {
         val service = GeminiAiService()
         val msg = service.formatFriendlyError(IllegalStateException("Firebase App Check token is invalid."))
         assertTrue(msg.contains("App Check", ignoreCase = true))
-        assertTrue(msg.contains("refresh", ignoreCase = true) || msg.contains("restart", ignoreCase = true))
+        assertTrue(msg.contains("Firebase Console", ignoreCase = true) || msg.contains("Detail:", ignoreCase = true))
     }
 
     @Test

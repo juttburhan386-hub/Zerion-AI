@@ -459,7 +459,7 @@ class GeminiAiService {
             ("free_tier" in lower && "quota" in lower)
         return when {
             isAppCheckError(e) ->
-                "App Check token needs refresh. Please reload/restart the app preview so a valid token is attached, then try again."
+                "App Check verification failed. If you are on a real phone APK, ensure internet is on and install the latest v1.2 APK (or register this APK's App Check token in Firebase Console). Detail: ${raw.take(120)}"
             isBillingOrZeroQuota ->
                 "Image generation needs the Firebase Blaze pay-as-you-go plan on this project (free Spark plan allows chat, voice & photo analysis, but blocks image generation). Detail: ${raw.take(140)}"
             "quota" in lower || "429" in lower || "resource_exhausted" in lower || "resource exhausted" in lower ->

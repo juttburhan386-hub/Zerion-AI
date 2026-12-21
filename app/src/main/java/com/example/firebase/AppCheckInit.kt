@@ -15,6 +15,8 @@ private const val TAG = "AppCheckInit"
 private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
 private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store."
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
+private const val APPCHECK_META_PREFS = "zerion_appcheck_meta"
+private const val KEY_HAS_INTENT_DEBUG_TOKEN = "has_intent_debug_token"
 private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
 fun configureAppCheck(context: Context, intent: Intent?) {
@@ -24,31 +26,51 @@ fun configureAppCheck(context: Context, intent: Intent?) {
         }
 
         if (BuildConfig.DEBUG) {
-            persistAppCheckDebugToken(context, intent)
+            val savedFromIntent = persistAppCheckDebugToken(context, intent)
+            val hasTrustedDebugToken = savedFromIntent || hasIntentDebugToken(context)
 
-            FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                DebugAppCheckProviderFactory.getInstance()
-            )
-            Log.d(TAG, "DebugAppCheckProviderFactory installed.")
-        } else {
-            val resId = context.resources.getIdentifier(RECAPTCHA_SITE_KEY_RES, "string", context.packageName)
-            if (resId != 0) {
-                val siteKey = context.getString(resId)
-                if (siteKey.isNotBlank()) {
-                    FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                        RecaptchaAppCheckProviderFactory.getInstance(siteKey)
-                    )
-                    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
-                } else {
-                    Log.e(TAG, "recaptcha_site_key resource string is blank.")
-                }
-            } else {
-                Log.e(TAG, "recaptcha_site_key string resource not found in package.")
+            if (hasTrustedDebugToken) {
+                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                    DebugAppCheckProviderFactory.getInstance()
+                )
+                Log.d(TAG, "DebugAppCheckProviderFactory installed with intent-provided debug token.")
+            } else if (!installRecaptchaProvider(context)) {
+                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                    DebugAppCheckProviderFactory.getInstance()
+                )
+                Log.w(TAG, "No intent debug token or reCAPTCHA site key found; falling back to DebugAppCheckProviderFactory.")
             }
+        } else {
+            installRecaptchaProvider(context)
         }
     } catch (e: Exception) {
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
     }
+}
+
+private fun installRecaptchaProvider(context: Context): Boolean {
+    val resId = context.resources.getIdentifier(RECAPTCHA_SITE_KEY_RES, "string", context.packageName)
+    if (resId == 0) {
+        Log.e(TAG, "recaptcha_site_key string resource not found in package.")
+        return false
+    }
+    val siteKey = context.getString(resId)
+    if (siteKey.isBlank()) {
+        Log.e(TAG, "recaptcha_site_key resource string is blank.")
+        return false
+    }
+    FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+        RecaptchaAppCheckProviderFactory.getInstance(siteKey)
+    )
+    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
+    return true
+}
+
+private fun hasIntentDebugToken(context: Context): Boolean = try {
+    val metaPrefs = context.getSharedPreferences(APPCHECK_META_PREFS, Context.MODE_PRIVATE)
+    metaPrefs.getBoolean(KEY_HAS_INTENT_DEBUG_TOKEN, false)
+} catch (_: Exception) {
+    false
 }
 
 fun persistAppCheckDebugToken(context: Context, intent: Intent?): Boolean {
@@ -65,6 +87,12 @@ fun persistAppCheckDebugToken(context: Context, intent: Intent?): Boolean {
             val saved = prefs.edit()
                 .putString(DEBUG_SECRET_KEY, debugToken)
                 .commit()
+            if (saved) {
+                context.getSharedPreferences(APPCHECK_META_PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_HAS_INTENT_DEBUG_TOKEN, true)
+                    .commit()
+            }
             Log.d(TAG, "App Check debug secret configured successfully (saved=$saved).")
             saved
         } else {
