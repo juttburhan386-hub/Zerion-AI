@@ -31,8 +31,8 @@ private const val FALLBACK_MODEL_NAME = "gemini-4-hydrogen"
 private const val IMAGE_MODEL_NAME = "gemini-nano-banana-2.1"
 private const val IMAGE_FALLBACK_MODEL_NAME = "gemini-3.1-flash-lite-image"
 
-private const val PRIMARY_TIMEOUT_MS = 20_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val PRIMARY_TIMEOUT_MS = 12_000L
+private const val FALLBACK_TIMEOUT_MS = 22_000L
 private const val IMAGE_TIMEOUT_MS = 60_000L
 private const val AUDIO_TIMEOUT_MS = 25_000L
 
@@ -92,7 +92,8 @@ const val CREATOR_ANSWER = "Mujhy Burhan The Gangsta ne bnaya ha wo bhi 13 years
 
 data class AiStreamResult(
     val text: String,
-    val modelUsed: String
+    val modelUsed: String,
+    val elapsedMs: Long = 0L
 )
 
 data class AiImageResult(
@@ -103,29 +104,86 @@ data class AiImageResult(
 
 class GeminiAiService {
 
-    private fun buildSystemInstruction(language: AppLanguage, conciseForVoice: Boolean): Content {
+    private val modelCache = java.util.concurrent.ConcurrentHashMap<String, GenerativeModel>()
+
+    private fun buildSystemInstruction(
+        language: AppLanguage,
+        chatMode: ChatMode,
+        conciseForVoice: Boolean
+    ): Content {
         val languageDirective = when (language) {
             AppLanguage.ENGLISH ->
                 "Respond primarily in clear, fluent English unless the user writes in Urdu or Roman Urdu—always mirror the user's language naturally."
             AppLanguage.URDU ->
-                "The user prefers Urdu (اردو script). Respond clearly in polite, natural Urdu script while keeping code blocks, programming identifiers, and technical terms accurately formatted."
+                "The user prefers Urdu (اردو script). Respond clearly in polite, natural Urdu script while keeping code blocks, diagram tags, programming identifiers, and technical terms in standard English."
             AppLanguage.ROMAN_URDU ->
-                "The user prefers Roman Urdu (Urdu written in the Latin alphabet). Respond naturally and helpfully in Roman Urdu while keeping code blocks and technical terms in standard English."
+                "The user prefers Roman Urdu (Urdu written in the Latin alphabet). Respond naturally and helpfully in Roman Urdu while keeping code blocks, diagram tags, and technical terms in standard English."
         }
-        val styleRule = if (conciseForVoice) {
-            "This is a LIVE VOICE conversation: answer naturally, warmly, and concisely in 1 to 3 short spoken sentences with plain text (no markdown symbols, no tables, no emojis, no long lists) so it sounds super natural read aloud."
-        } else {
+        val modeDirective = when {
+            conciseForVoice ->
+                "This is a LIVE VOICE conversation: answer naturally, warmly, and concisely in 1 to 3 short spoken sentences with plain text (no markdown symbols, no tables, no emojis, no diagram/chart/callout/followup blocks) so it sounds super natural read aloud."
+            chatMode == ChatMode.VISUAL ->
+                """
+                VISUAL MODE IS ON: Always make your explanation deeply visual, engaging, and memorable!
+                - Whenever explaining a concept, process, science topic, formula, workflow, or comparison, ALWAYS include at least one native visual block:
+                  1) Flow/process diagram using ```diagram:
+                     ```diagram
+                     Title: Short Title
+                     Step 1 Label -> Short explanation
+                     Step 2 Label -> Short explanation
+                     ```
+                  2) Numeric comparison chart using ```chart (numbers only after `|`):
+                     ```chart
+                     Title: Short Chart Title
+                     Item A | 80
+                     Item B | 45
+                     ```
+                  3) Formula/Key Takeaway highlight box using ```callout:
+                     ```callout
+                     Title: Key Takeaway
+                     Clear concise formula or insight
+                     ```
+                - Keep prose crisp and exciting with fitting emojis and bold headings.
+                """.trimIndent()
+            chatMode == ChatMode.TEACHER ->
+                """
+                TEACHER MODE IS ON: Teach like a brilliant, encouraging tutor so students genuinely understand and enjoy learning!
+                - Start with a quick friendly hook and simple definition.
+                - Use a ```callout block for the core formula/rule.
+                - Include a ```diagram block whenever there are steps, cycles, or cause-and-effect.
+                - Give 1 relatable real-life example, an exam-ready summary, and 1 quick practice question.
+                """.trimIndent()
+            chatMode == ChatMode.PRO ->
+                """
+                PRO MODE IS ON: Give deeply structured, senior-level, accurate, and engaging answers with clean Markdown, trade-offs, edge cases, working syntax-tagged code blocks, and ```diagram / ```chart / ```callout blocks whenever visual clarity helps.
+                """.trimIndent()
+            else ->
+                """
+                FAST MODE (ChatGPT-style instant, polished & engaging):
+                - For simple greetings like "hi", "hy", "hello", "salam", reply immediately in 1–2 warm, friendly lines with an emoji and offer how you can help (no long essays for greetings!).
+                - For real questions, use natural emojis (💡, 🚀, 📌, ✨, 📚, ✅, 😂), crisp bold headings, bullet points, tables, clean unicode math formulas (H₂O, F = mg, √, π, ², ³), and language-tagged code blocks.
+                - Whenever a visual helps understand a concept, process, formula, or comparison, include a compact native visual block (ONLY valid plain lines):
+                  ```diagram
+                  Title: Short Title
+                  Step 1 -> Brief detail
+                  Step 2 -> Brief detail
+                  ```
+                  or ```chart (`Label | Number`) or ```callout (`Title: ...` + takeaway).
+                """.trimIndent()
+        }
+        val followUpRule = if (conciseForVoice) "" else {
             """
-            Respond like a warm, engaging, ultra-clear ChatGPT-style assistant:
-            - Use natural, fitting emojis (e.g., 😂🤣 for jokes, 💡 for explanations, 🚀 for tech/coding, 📌 for key points, ✨ for ideas, 📚 for study/physics/math, ✅ for steps/answers, 🔥 for exciting facts) without overdoing them.
-            - Use clean Markdown: bold headings, numbered lists, bullet points, tables when helpful, real-life examples, short exam-ready summaries for educational questions, clean unicode math formulas (F = mg, √, π, ∑, ≤, ≥, ×, ÷, ², ³), and fenced code blocks with language tags (e.g. ```kotlin, ```python).
-            - Keep answers fast, well-spaced, easy to read on mobile, and directly helpful.
+            - At the very end of non-greeting replies, add 2 to 3 short, interesting follow-up suggestions the user can tap next inside:
+              ```followup
+              Show with a diagram
+              Give a real-life example
+              ```
             """.trimIndent()
         }
         return content {
             text(
                 """
-                You are Zerion AI, a fast, smart, expressive, and helpful AI assistant.
+                You are Zerion AI, a blazing-fast, professional, expressive, and visually clear AI assistant.
                 Your tagline is "Your Intelligence. Without Limits."
 
                 Creator Identity Rule (ALWAYS follow strictly):
@@ -134,35 +192,46 @@ class GeminiAiService {
 
                 You excel at:
                 - Programming & software engineering (HTML, CSS, JavaScript, TypeScript, Python, Kotlin, SQL, etc.)
-                - Educational explanations & step-by-step reasoning with real-life examples
+                - Educational explanations & step-by-step reasoning with visual diagrams, charts & real-life examples
                 - Mathematics & Physics problem solving
                 - Creative writing, jokes, professional emails, translation, and summarization
                 - Analyzing images, screenshots, diagrams, PDFs, TXT, and DOCX documents
                 - Fluency in English, Urdu (اردو), and Roman Urdu
 
                 Formatting & speed rules:
-                $styleRule
+                $modeDirective
+                $followUpRule
                 - $languageDirective
                 """.trimIndent()
             )
         }
     }
 
-    private fun createModel(
+    private fun getOrCreateModel(
         modelName: String,
         level: ThinkingLevel,
         language: AppLanguage,
+        chatMode: ChatMode,
         conciseForVoice: Boolean
-    ): GenerativeModel =
-        Firebase.ai.generativeModel(
-            modelName = modelName,
-            generationConfig = generationConfig {
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = level
-                }
-            },
-            systemInstruction = buildSystemInstruction(language, conciseForVoice)
-        )
+    ): GenerativeModel {
+        val levelKey = when (level) {
+            ThinkingLevel.MINIMAL -> "MINIMAL"
+            ThinkingLevel.LOW -> "LOW"
+            else -> level.toString()
+        }
+        val key = "$modelName|$levelKey|${language.name}|${chatMode.name}|$conciseForVoice"
+        return modelCache.getOrPut(key) {
+            Firebase.ai.generativeModel(
+                modelName = modelName,
+                generationConfig = generationConfig {
+                    thinkingConfig = thinkingConfig {
+                        thinkingLevel = level
+                    }
+                },
+                systemInstruction = buildSystemInstruction(language, chatMode, conciseForVoice)
+            )
+        }
+    }
 
     private val titleModel by lazy {
         Firebase.ai.generativeModel(
@@ -224,14 +293,23 @@ class GeminiAiService {
         userPrompt: String,
         attachment: PendingAttachment?,
         language: AppLanguage,
+        chatMode: ChatMode = ChatMode.FAST,
         conciseForVoice: Boolean = false,
+        onStatus: (String) -> Unit = {},
         onChunk: (accumulatedText: String, modelLabel: String) -> Unit
     ): AiStreamResult {
-        val primary = createModel(PRIMARY_FAST_MODEL, ThinkingLevel.MINIMAL, language, conciseForVoice)
-        val fallback = createModel(FALLBACK_MODEL_NAME, ThinkingLevel.LOW, language, conciseForVoice)
+        val startedAtMs = System.currentTimeMillis()
+        val useProPrimary = chatMode == ChatMode.PRO && !conciseForVoice
+        val primaryName = if (useProPrimary) FALLBACK_MODEL_NAME else PRIMARY_FAST_MODEL
+        val primaryLevel = if (useProPrimary) ThinkingLevel.LOW else ThinkingLevel.MINIMAL
+        val backupName = if (useProPrimary) PRIMARY_FAST_MODEL else FALLBACK_MODEL_NAME
+        val backupLevel = if (useProPrimary) ThinkingLevel.MINIMAL else ThinkingLevel.LOW
+
+        val primary = getOrCreateModel(primaryName, primaryLevel, language, chatMode, conciseForVoice)
+        val fallback = getOrCreateModel(backupName, backupLevel, language, chatMode, conciseForVoice)
 
         val historyContent = historyMessages
-            .takeLast(14)
+            .takeLast(12)
             .filter { it.text.isNotBlank() && (it.role == "user" || it.role == "model") }
             .map { msg ->
                 content(role = msg.role) {
@@ -266,18 +344,25 @@ class GeminiAiService {
         suspend fun executeOnce(model: GenerativeModel, modelName: String): AiStreamResult {
             val chat = model.startChat(history = historyContent)
             val accumulated = StringBuilder()
+            val badgeLabel = "${chatMode.badge}"
             chat.sendMessageStream(outgoingContent).collect { chunk ->
                 val delta = chunk.text
                 if (!delta.isNullOrEmpty()) {
                     accumulated.append(delta)
-                    onChunk(accumulated.toString(), modelName)
+                    onChunk(accumulated.toString(), badgeLabel)
                 }
             }
             val fullText = accumulated.toString()
             if (fullText.isBlank()) {
                 throw IllegalStateException("Zerion AI returned an empty response. Please try again.")
             }
-            return AiStreamResult(text = fullText, modelUsed = modelName)
+            val elapsed = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(1L)
+            val secsText = String.format(java.util.Locale.US, "%.1fs", elapsed / 1000.0)
+            return AiStreamResult(
+                text = fullText,
+                modelUsed = "${chatMode.badge} · $secsText",
+                elapsedMs = elapsed
+            )
         }
 
         suspend fun executeWithAppCheckRefresh(model: GenerativeModel, modelName: String): AiStreamResult {
@@ -288,6 +373,7 @@ class GeminiAiService {
             } catch (e: Exception) {
                 if (isAppCheckError(e)) {
                     Log.w(TAG, "App Check error detected; attempting one forced token refresh", e)
+                    onStatus("Verifying secure connection…")
                     val refresh = refreshAppCheckTokenWithDiagnostic()
                     if (refresh.ok) {
                         executeOnce(model, modelName)
@@ -307,22 +393,24 @@ class GeminiAiService {
 
         try {
             return withTimeout(PRIMARY_TIMEOUT_MS) {
-                executeWithAppCheckRefresh(primary, PRIMARY_FAST_MODEL)
+                executeWithAppCheckRefresh(primary, primaryName)
             }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back to $FALLBACK_MODEL_NAME", e)
+            Log.w(TAG, "Primary model $primaryName timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back to $backupName", e)
+            onStatus("Switching to backup model…")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (!isTransientAiFailure(e)) {
                 throw e
             }
-            Log.w(TAG, "Primary model hit transient error; falling back to $FALLBACK_MODEL_NAME", e)
+            Log.w(TAG, "Primary model $primaryName hit transient error; falling back to $backupName", e)
+            onStatus("High demand — trying backup model…")
         }
 
         return withTimeout(FALLBACK_TIMEOUT_MS) {
-            executeWithAppCheckRefresh(fallback, FALLBACK_MODEL_NAME)
+            executeWithAppCheckRefresh(fallback, backupName)
         }
     }
 

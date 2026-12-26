@@ -126,9 +126,21 @@ enum class HistoryBucket(val title: String) {
     OLDER("Older")
 }
 
+enum class ChatMode(val label: String, val badge: String, val description: String) {
+    FAST("Fast", "⚡ Fast", "1–2s instant replies"),
+    PRO("Pro", "🧠 Pro", "Deep coding & reasoning"),
+    VISUAL("Visual", "🎨 Visual", "Diagrams, charts & tips"),
+    TEACHER("Teacher", "📚 Teacher", "Step-by-step study guide");
+
+    companion object {
+        fun fromRaw(raw: String?): ChatMode =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: FAST
+    }
+}
+
 sealed interface StreamState {
     data object Idle : StreamState
-    data object Thinking : StreamState
+    data class Thinking(val status: String = "Zerion is thinking…") : StreamState
     data class GeneratingImage(val label: String) : StreamState
     data class Streaming(val partialText: String, val modelLabel: String) : StreamState
     data class Error(val message: String, val retryPrompt: String?) : StreamState

@@ -2,6 +2,8 @@ package com.example
 
 import com.example.data.CREATOR_ANSWER
 import com.example.data.GeminiAiService
+import com.example.data.ChatMode
+import com.example.ui.components.extractFollowUps
 import com.example.voice.VoiceController
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -59,5 +61,36 @@ class ZerionFeaturesTest {
             IllegalStateException("429 RESOURCE_EXHAUSTED: too many requests")
         )
         assertTrue(rateLimitMsg.contains("Rate limit", ignoreCase = true) || rateLimitMsg.contains("wait", ignoreCase = true))
+    }
+
+    @Test
+    fun extractsFollowUpsAndStripsTrailingBlock() {
+        val raw = """
+            Photosynthesis converts light into chemical energy.
+
+            ```followup
+            - Show with a diagram
+            - Give a real-life example
+            - Quiz me on this
+            - Extra item ignored
+            ```
+        """.trimIndent()
+
+        val parsed = extractFollowUps(raw)
+        assertFalse(parsed.bodyMarkdown.contains("```followup"))
+        assertTrue(parsed.bodyMarkdown.contains("Photosynthesis"))
+        assertEquals(
+            listOf("Show with a diagram", "Give a real-life example", "Quiz me on this"),
+            parsed.followUps
+        )
+    }
+
+    @Test
+    fun parsesChatModeSafely() {
+        assertEquals(ChatMode.FAST, ChatMode.fromRaw("FAST"))
+        assertEquals(ChatMode.VISUAL, ChatMode.fromRaw("visual"))
+        assertEquals(ChatMode.TEACHER, ChatMode.fromRaw("Teacher"))
+        assertEquals(ChatMode.PRO, ChatMode.fromRaw("PRO"))
+        assertEquals(ChatMode.FAST, ChatMode.fromRaw("unknown"))
     }
 }

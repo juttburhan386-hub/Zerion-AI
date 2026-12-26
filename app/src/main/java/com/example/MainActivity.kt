@@ -76,6 +76,7 @@ import com.example.data.ZerionRepository
 import com.example.firebase.configureAppCheck
 import com.example.firebase.persistAppCheckDebugToken
 import com.example.ui.components.ChatComposerBar
+import com.example.ui.components.ChatModeBar
 import com.example.ui.components.ErrorBanner
 import com.example.ui.components.MessageBubble
 import com.example.ui.components.StreamingAssistantBubble
@@ -467,7 +468,17 @@ private fun ZerionAppSession(
                                     hasMessages = messages.isNotEmpty(),
                                     onMenuClick = { scope.launch { drawerState.open() } },
                                     onNewChatClick = viewModel::startNewChat,
-                                    onClearClick = { showClearDialog = true }
+                                    onClearClick = { showClearDialog = true },
+                                    onExportChatClick = {
+                                        val export = viewModel.exportActiveChatAsText()
+                                        if (export.isNotBlank()) {
+                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_TEXT, export)
+                                            }
+                                            context.startActivity(Intent.createChooser(shareIntent, "Share chat"))
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -542,7 +553,17 @@ private fun ZerionAppSession(
                                                 onStopSpeak = viewModel.voiceController::stopSpeaking,
                                                 onRegenerate = viewModel::regenerateLastResponse,
                                                 onSaveImage = onSaveImage,
-                                                onEditImageAgain = viewModel::reuseImageForEditing
+                                                onEditImageAgain = viewModel::reuseImageForEditing,
+                                                onShare = { textToShare ->
+                                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                        type = "text/plain"
+                                                        putExtra(Intent.EXTRA_TEXT, textToShare)
+                                                    }
+                                                    context.startActivity(Intent.createChooser(shareIntent, "Share reply"))
+                                                },
+                                                onFollowUpClick = { followUp ->
+                                                    viewModel.sendMessage(overridePrompt = followUp)
+                                                }
                                             )
                                         }
 
@@ -579,6 +600,13 @@ private fun ZerionAppSession(
                                     }
                                 }
                             }
+
+                            val activeChatMode by viewModel.chatMode.collectAsStateWithLifecycle()
+                            ChatModeBar(
+                                selectedMode = activeChatMode,
+                                onSelectMode = viewModel::setChatMode,
+                                modifier = Modifier.widthIn(max = 780.dp)
+                            )
 
                             ChatComposerBar(
                                 inputText = draftInput,

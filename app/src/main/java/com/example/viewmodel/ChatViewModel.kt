@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AppScreen
 import com.example.data.AttachmentHelper
 import com.example.data.ChatMessage
+import com.example.data.ChatMode
 import com.example.data.Conversation
 import com.example.data.DataState
 import com.example.data.GeminiAiService
@@ -20,6 +21,7 @@ import com.example.data.UserSettings
 import com.example.data.VoiceChatPhase
 import com.example.data.VoiceChatUiState
 import com.example.data.ZerionRepository
+import com.example.firebase.warmUpAppCheckToken
 import com.example.voice.VoiceController
 import com.example.voice.VoiceUiState
 import com.google.firebase.Timestamp
@@ -43,6 +45,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.Calendar
 
 private const val TAG = "ChatViewModel"
@@ -79,6 +83,9 @@ class ChatViewModel(
     private val _streamState = MutableStateFlow<StreamState>(StreamState.Idle)
     val streamState: StateFlow<StreamState> = _streamState.asStateFlow()
 
+    private val _chatMode = MutableStateFlow(ChatMode.FAST)
+    val chatMode: StateFlow<ChatMode> = _chatMode.asStateFlow()
+
     private val _voiceChatState = MutableStateFlow(VoiceChatUiState())
     val voiceChatState: StateFlow<VoiceChatUiState> = _voiceChatState.asStateFlow()
 
@@ -86,6 +93,10 @@ class ChatViewModel(
 
     // In-memory bitmap cache so uploaded & AI-edited photos stay visible in chat without bloating Firestore docs
     private val _messageBitmaps = MutableStateFlow<Map<String, Pair<Bitmap, Boolean>>>(emptyMap())
+
+    // Optimistic messages shown immediately at 0ms while Firestore persists in background
+    private val _optimisticMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
+    private val persistMutex = Mutex()
 
     // Ephemeral in-memory state used in Guest Mode OR when "Save Chat History" is turned off
     private val _ephemeralMessages = MutableStateFlow<List<ChatMessage>>(emptyList())
@@ -197,8 +208,17 @@ class ChatViewModel(
         )
     }
 
-    val messagesState: StateFlow<List<ChatMessage>> = combine(rawMessagesState, _messageBitmaps) { msgs, cache ->
-        msgs.map { m ->
+    val messagesState: StateFlow<List<ChatMessage>> = combine(
+        rawMessagesState,
+        _optimisticMessages,
+        _activeConversationId,
+        _messageBitmaps
+    ) { msgs, optimistic, activeConvId, cache ->
+        val existingIds = msgs.mapTo(HashSet()) { it.id }
+        val pendingForChat = optimistic.filter {
+            (activeConvId == null || it.conversationId == activeConvId) && it.id !in existingIds
+        }
+        (msgs + pendingForChat).map { m ->
             val entry = cache[m.id]
             if (entry != null) {
                 m.copy(localBitmap = entry.first, isGeneratedImage = entry.second)
@@ -213,6 +233,10 @@ class ChatViewModel(
     )
 
     init {
+        // Pre-warm App Check token asynchronously so the very first message replies fast
+        viewModelScope.launch {
+            warmUpAppCheckToken()
+        }
         if (!isGuest && repository != null) {
             viewModelScope.launch {
                 repository.ensureUserProfile(
@@ -231,6 +255,28 @@ class ChatViewModel(
                 )
             }
         }
+    }
+
+    fun setChatMode(mode: ChatMode) {
+        _chatMode.value = mode
+    }
+
+    fun exportActiveChatAsText(): String {
+        val msgs = messagesState.value
+        if (msgs.isEmpty()) return ""
+        val activeTitle = (conversationsState.value as? DataState.Success)?.data
+            ?.firstOrNull { it.id == _activeConversationId.value }?.title ?: "Zerion AI Chat"
+        return buildString {
+            appendLine(activeTitle)
+            appendLine("— Exported from Zerion AI")
+            appendLine()
+            msgs.forEach { m ->
+                val who = if (m.role == "user") "You" else "Zerion AI"
+                appendLine("$who:")
+                appendLine(m.text.replace(Regex("```followup[\\s\\S]*?```"), "").trim())
+                appendLine()
+            }
+        }.trim()
     }
 
     fun navigateTo(screen: AppScreen) {
@@ -289,6 +335,7 @@ class ChatViewModel(
         voiceController.stopSpeaking()
         _activeConversationId.value = null
         _ephemeralMessages.value = emptyList()
+        _optimisticMessages.value = emptyList()
         _draftInput.value = ""
         _pendingAttachment.value = null
         _editImageMode.value = false
@@ -304,6 +351,7 @@ class ChatViewModel(
         stopGeneration()
         voiceController.stopSpeaking()
         _ephemeralMessages.value = emptyList()
+        _optimisticMessages.value = emptyList()
         _activeConversationId.value = conversationId
         _streamState.value = StreamState.Idle
         _currentScreen.value = AppScreen.CHAT
@@ -375,11 +423,13 @@ class ChatViewModel(
         val useCloud = !isGuest && repository != null && settingsState.value.saveHistory
         val language = settingsState.value.parsedLanguage
 
+        val activeMode = _chatMode.value
+
         activeGenerationJob = viewModelScope.launch {
             _streamState.value = if (shouldEditImage) {
                 StreamState.GeneratingImage("Editing your photo…")
             } else {
-                StreamState.Thinking
+                StreamState.Thinking("Zerion is thinking…")
             }
             if (fromVoiceChat) {
                 _voiceChatState.value = _voiceChatState.value.copy(
@@ -395,38 +445,58 @@ class ChatViewModel(
                 var convId = _activeConversationId.value
                 val isFirstTurn = historySnapshot.isEmpty()
                 val userMsgId: String
+                var createdCloudConversation = false
 
                 if (useCloud && repository != null) {
                     if (convId == null) {
-                        val createResult = repository.createConversation(
-                            title = "New Chat",
-                            firstPreview = effectivePrompt
-                        )
-                        convId = createResult.getOrElse { err ->
-                            handleGenerationError(err.message ?: "Failed to create conversation.", effectivePrompt, fromVoiceChat)
-                            return@launch
-                        }
+                        convId = repository.newConversationId() ?: "local_${System.currentTimeMillis()}"
+                        createdCloudConversation = true
                         _activeConversationId.value = convId
                     }
-
-                    val userMsgSave = repository.saveMessage(
+                    userMsgId = repository.newMessageId(convId) ?: "u_${System.currentTimeMillis()}"
+                    cacheBitmap(userMsgId, attachment?.bitmap, isGenerated = false)
+                    val optimisticUserMsg = ChatMessage(
+                        id = userMsgId,
+                        userId = currentUserId,
                         conversationId = convId,
                         role = "user",
                         text = effectivePrompt,
-                        attachmentName = attachment?.name,
-                        attachmentMimeType = attachment?.mimeType,
-                        hasImage = attachment?.isImage == true
+                        attachmentName = attachment?.name.orEmpty(),
+                        attachmentMimeType = attachment?.mimeType.orEmpty(),
+                        hasImage = attachment?.isImage == true,
+                        createdAt = Timestamp.now()
                     )
-                    userMsgId = userMsgSave.getOrElse { err ->
-                        handleGenerationError(err.message ?: "Failed to save message.", effectivePrompt, fromVoiceChat)
-                        return@launch
+                    _optimisticMessages.value = _optimisticMessages.value + optimisticUserMsg
+
+                    // Persist to Firestore asynchronously so AI streaming starts immediately (0ms delay!)
+                    val cloudConvId = convId
+                    val isNewConv = createdCloudConversation
+                    val msgCountNow = (historySnapshot.size + 1).toLong()
+                    viewModelScope.launch {
+                        persistMutex.withLock {
+                            if (isNewConv) {
+                                repository.createConversationWithId(
+                                    conversationId = cloudConvId,
+                                    title = "New Chat",
+                                    firstPreview = effectivePrompt
+                                )
+                            }
+                            repository.saveMessage(
+                                conversationId = cloudConvId,
+                                role = "user",
+                                text = effectivePrompt,
+                                attachmentName = attachment?.name,
+                                attachmentMimeType = attachment?.mimeType,
+                                hasImage = attachment?.isImage == true,
+                                messageId = userMsgId
+                            )
+                            repository.updateConversationMeta(
+                                conversationId = cloudConvId,
+                                lastPreview = effectivePrompt,
+                                messageCount = msgCountNow
+                            )
+                        }
                     }
-                    cacheBitmap(userMsgId, attachment?.bitmap, isGenerated = false)
-                    repository.updateConversationMeta(
-                        conversationId = convId,
-                        lastPreview = effectivePrompt,
-                        messageCount = (historySnapshot.size + 1).toLong()
-                    )
                 } else if (isGuest && settingsState.value.saveHistory) {
                     if (convId == null) {
                         convId = "guest_${System.currentTimeMillis()}"
@@ -492,7 +562,13 @@ class ChatViewModel(
                         userPrompt = effectivePrompt,
                         attachment = attachment,
                         language = language,
-                        conciseForVoice = fromVoiceChat
+                        chatMode = activeMode,
+                        conciseForVoice = fromVoiceChat,
+                        onStatus = { status ->
+                            if (_streamState.value !is StreamState.Streaming) {
+                                _streamState.value = StreamState.Thinking(status)
+                            }
+                        }
                     ) { partial, modelLabel ->
                         _streamState.value = StreamState.Streaming(partial, modelLabel)
                         if (fromVoiceChat) {
@@ -507,24 +583,44 @@ class ChatViewModel(
 
                 val modelMsgId: String
                 if (useCloud && repository != null && convId != null) {
-                    val savedId = repository.saveMessage(
+                    modelMsgId = repository.newMessageId(convId) ?: "m_${System.currentTimeMillis()}"
+                    cacheBitmap(modelMsgId, generatedBitmap, isGenerated = true)
+                    val optimisticModelMsg = ChatMessage(
+                        id = modelMsgId,
+                        userId = currentUserId,
                         conversationId = convId,
                         role = "model",
                         text = modelText,
                         hasImage = generatedBitmap != null,
-                        modelUsed = modelUsed
+                        modelUsed = modelUsed,
+                        createdAt = Timestamp.now()
                     )
-                    modelMsgId = savedId.getOrDefault("m_${System.currentTimeMillis()}")
-                    cacheBitmap(modelMsgId, generatedBitmap, isGenerated = true)
-                    val newTitle = if (isFirstTurn) {
-                        aiService.generateConversationTitle(effectivePrompt, attachment?.name)
-                    } else null
-                    repository.updateConversationMeta(
-                        conversationId = convId,
-                        lastPreview = modelText,
-                        messageCount = (historySnapshot.size + 2).toLong(),
-                        newTitle = newTitle
-                    )
+                    _optimisticMessages.value = _optimisticMessages.value + optimisticModelMsg
+
+                    // Persist AI reply and title in background without delaying display
+                    val cloudConvId = convId
+                    val totalCount = (historySnapshot.size + 2).toLong()
+                    viewModelScope.launch {
+                        persistMutex.withLock {
+                            repository.saveMessage(
+                                conversationId = cloudConvId,
+                                role = "model",
+                                text = modelText,
+                                hasImage = generatedBitmap != null,
+                                modelUsed = modelUsed,
+                                messageId = modelMsgId
+                            )
+                            val newTitle = if (isFirstTurn) {
+                                aiService.generateConversationTitle(effectivePrompt, attachment?.name)
+                            } else null
+                            repository.updateConversationMeta(
+                                conversationId = cloudConvId,
+                                lastPreview = modelText,
+                                messageCount = totalCount,
+                                newTitle = newTitle
+                            )
+                        }
+                    }
                 } else if (isGuest && settingsState.value.saveHistory && convId != null) {
                     modelMsgId = "gm_${System.currentTimeMillis()}"
                     cacheBitmap(modelMsgId, generatedBitmap, isGenerated = true)
@@ -876,14 +972,21 @@ class ChatViewModel(
         stopGeneration()
         voiceController.stopSpeaking()
 
+        val activeMode = _chatMode.value
         activeGenerationJob = viewModelScope.launch {
-            _streamState.value = StreamState.Thinking
+            _streamState.value = StreamState.Thinking("Regenerating…")
             try {
                 val aiResult = aiService.streamReply(
                     historyMessages = historyBefore,
                     userPrompt = lastUserMsg.text,
                     attachment = null,
-                    language = language
+                    language = language,
+                    chatMode = activeMode,
+                    onStatus = { status ->
+                        if (_streamState.value !is StreamState.Streaming) {
+                            _streamState.value = StreamState.Thinking(status)
+                        }
+                    }
                 ) { partial, modelLabel ->
                     _streamState.value = StreamState.Streaming(partial, modelLabel)
                 }

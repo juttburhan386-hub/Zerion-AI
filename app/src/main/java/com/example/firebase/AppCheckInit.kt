@@ -9,6 +9,7 @@ import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
 import java.util.UUID
 
 private const val TAG = "AppCheckInit"
@@ -199,8 +200,20 @@ fun persistAppCheckDebugToken(context: Context, intent: Intent?): Boolean {
     }
 }
 
+suspend fun warmUpAppCheckToken() {
+    try {
+        withTimeout(5_000L) {
+            FirebaseAppCheck.getInstance().getAppCheckToken(false).await()
+        }
+    } catch (e: Exception) {
+        Log.d(TAG, "Background App Check warm-up skipped/failed: ${e.message}")
+    }
+}
+
 suspend fun refreshAppCheckTokenWithDiagnostic(): AppCheckRefreshResult = try {
-    val result = FirebaseAppCheck.getInstance().getAppCheckToken(true).await()
+    val result = withTimeout(6_000L) {
+        FirebaseAppCheck.getInstance().getAppCheckToken(true).await()
+    }
     if (result.token.isNotBlank()) {
         AppCheckRefreshResult(ok = true)
     } else {

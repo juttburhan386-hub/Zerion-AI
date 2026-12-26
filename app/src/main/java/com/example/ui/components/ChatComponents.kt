@@ -55,6 +55,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -93,6 +99,7 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.ChatMessage
+import com.example.data.ChatMode
 import com.example.data.PendingAttachment
 import com.example.data.StreamState
 import com.example.data.SuggestionPrompt
@@ -102,24 +109,24 @@ import com.example.voice.VoiceUiState
 
 val ZERION_SUGGESTIONS = listOf(
     SuggestionPrompt(
+        title = "Visual Guide",
+        subtitle = "Step-by-step diagram",
+        prompt = "Explain how the water cycle works with a clean visual diagram and key takeaway box."
+    ),
+    SuggestionPrompt(
+        title = "Compare Chart",
+        subtitle = "Live visual bar chart",
+        prompt = "Compare the diameter of Mercury, Venus, Earth, Mars, and Jupiter using a bar chart and quick facts."
+    ),
+    SuggestionPrompt(
         title = "Write Code",
         subtitle = "HTML, Python, JS & Kotlin",
         prompt = "Build a sleek responsive landing page header with HTML and Tailwind CSS."
     ),
     SuggestionPrompt(
-        title = "Learn Something",
-        subtitle = "Clear step-by-step guides",
-        prompt = "Explain how neural networks learn in simple terms with a real-world analogy."
-    ),
-    SuggestionPrompt(
-        title = "Generate Ideas",
-        subtitle = "Apps, startups & content",
-        prompt = "Give me 5 innovative mobile app ideas powered by AI for students and creators."
-    ),
-    SuggestionPrompt(
-        title = "Solve Problems",
-        subtitle = "Math, logic & debugging",
-        prompt = "Solve step by step: 2x² - 8x + 6 = 0 and verify both solutions."
+        title = "Solve & Learn",
+        subtitle = "Math, physics & exams",
+        prompt = "Solve step by step: 2x² - 8x + 6 = 0 and include a formula callout box."
     )
 )
 
@@ -130,7 +137,8 @@ fun ZerionTopBar(
     hasMessages: Boolean,
     onMenuClick: () -> Unit,
     onNewChatClick: () -> Unit,
-    onClearClick: () -> Unit
+    onClearClick: () -> Unit,
+    onExportChatClick: () -> Unit = {}
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -183,6 +191,16 @@ fun ZerionTopBar(
             }
 
             if (hasMessages) {
+                IconButton(
+                    onClick = onExportChatClick,
+                    modifier = Modifier.testTag("export_chat_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Share,
+                        contentDescription = "Share chat",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 IconButton(
                     onClick = onClearClick,
                     modifier = Modifier.testTag("clear_chat_button")
@@ -359,7 +377,9 @@ fun MessageBubble(
     onStopSpeak: () -> Unit,
     onRegenerate: () -> Unit,
     onSaveImage: (Bitmap) -> Unit = {},
-    onEditImageAgain: (Bitmap) -> Unit = {}
+    onEditImageAgain: (Bitmap) -> Unit = {},
+    onShare: (String) -> Unit = {},
+    onFollowUpClick: (String) -> Unit = {}
 ) {
     val isUser = message.role == "user"
     val clipboard = LocalClipboardManager.current
@@ -508,10 +528,25 @@ fun MessageBubble(
                         }
                     }
                 }
+                val parsedContent = remember(message.text) { extractFollowUps(message.text) }
                 MarkdownText(
-                    markdown = message.text,
+                    markdown = parsedContent.bodyMarkdown,
                     onCodeCopied = onCopy
                 )
+                if (message.modelUsed.isNotBlank() && message.modelUsed != "stopped") {
+                    Spacer(Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                    ) {
+                        Text(
+                            text = message.modelUsed,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
                 Spacer(Modifier.height(4.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -519,7 +554,7 @@ fun MessageBubble(
                 ) {
                     IconButton(
                         onClick = {
-                            clipboard.setText(AnnotatedString(message.text))
+                            clipboard.setText(AnnotatedString(parsedContent.bodyMarkdown))
                             onCopy()
                         },
                         modifier = Modifier.testTag("copy_response_button")
@@ -527,6 +562,17 @@ fun MessageBubble(
                         Icon(
                             imageVector = Icons.Rounded.ContentCopy,
                             contentDescription = stringResource(R.string.content_desc_copy),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { onShare(parsedContent.bodyMarkdown) },
+                        modifier = Modifier.testTag("share_response_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Share,
+                            contentDescription = "Share response",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
                         )
@@ -573,7 +619,75 @@ fun MessageBubble(
                         }
                     }
                 }
+                if (isLastModelMessage && parsedContent.followUps.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        parsedContent.followUps.forEachIndexed { idx, suggestion ->
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .clickable { onFollowUpClick(suggestion) }
+                                    .testTag("followup_chip_$idx")
+                            ) {
+                                Text(
+                                    text = "✨ $suggestion",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
+        }
+    }
+}
+
+@Composable
+fun ChatModeBar(
+    selectedMode: ChatMode,
+    onSelectMode: (ChatMode) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ChatMode.entries.forEach { mode ->
+            val selected = mode == selectedMode
+            FilterChip(
+                selected = selected,
+                onClick = { onSelectMode(mode) },
+                label = {
+                    Text(
+                        text = mode.badge,
+                        maxLines = 1,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        )
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                ),
+                modifier = Modifier.testTag("chat_mode_chip_${mode.name.lowercase()}")
+            )
         }
     }
 }
@@ -607,10 +721,24 @@ fun StreamingAssistantBubble(streamState: StreamState) {
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             when (streamState) {
-                StreamState.Thinking -> {
+                is StreamState.Thinking -> {
+                    var elapsedSec by remember { mutableIntStateOf(0) }
+                    LaunchedEffect(Unit) {
+                        while (true) {
+                            delay(1000L)
+                            elapsedSec++
+                        }
+                    }
+                    val displayStatus = if (elapsedSec >= 3 && streamState.status == "Zerion is thinking…") {
+                        "Still working… (${elapsedSec}s)"
+                    } else if (elapsedSec > 0) {
+                        "${streamState.status} (${elapsedSec}s)"
+                    } else {
+                        streamState.status
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.padding(top = 6.dp)
                     ) {
                         Box(
@@ -621,7 +749,7 @@ fun StreamingAssistantBubble(streamState: StreamState) {
                                 .background(MaterialTheme.colorScheme.primary)
                         )
                         Text(
-                            text = "Zerion is thinking…",
+                            text = displayStatus,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

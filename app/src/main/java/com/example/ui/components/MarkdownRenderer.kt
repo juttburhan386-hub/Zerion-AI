@@ -18,8 +18,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountTree
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -63,12 +67,34 @@ import kotlinx.coroutines.delay
 private sealed interface MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock
     data class Code(val language: String, val content: String) : MdBlock
+    data class Diagram(val title: String, val steps: List<Pair<String, String>>) : MdBlock
+    data class Chart(val title: String, val bars: List<Triple<String, Float, String>>) : MdBlock
+    data class Callout(val title: String, val body: String) : MdBlock
     data class Table(val headers: List<String>, val rows: List<List<String>>) : MdBlock
     data class Bullet(val text: String) : MdBlock
     data class Numbered(val number: String, val text: String) : MdBlock
     data class Quote(val text: String) : MdBlock
     data object Divider : MdBlock
     data class Paragraph(val text: String) : MdBlock
+}
+
+data class ParsedAssistantContent(
+    val bodyMarkdown: String,
+    val followUps: List<String>
+)
+
+fun extractFollowUps(rawMarkdown: String): ParsedAssistantContent {
+    val followUpRegex = Regex("```followup\\s*\\n([\\s\\S]*?)(?:```|$)", RegexOption.IGNORE_CASE)
+    val match = followUpRegex.find(rawMarkdown) ?: return ParsedAssistantContent(rawMarkdown, emptyList())
+    val suggestions = match.groupValues[1]
+        .lineSequence()
+        .map { it.trim().removePrefix("-").removePrefix("*").removePrefix("•").trim() }
+        .filter { it.length in 3..80 }
+        .distinct()
+        .take(3)
+        .toList()
+    val cleaned = rawMarkdown.replaceRange(match.range, "").trim()
+    return ParsedAssistantContent(bodyMarkdown = cleaned, followUps = suggestions)
 }
 
 @Composable
@@ -105,6 +131,15 @@ fun MarkdownText(
                         code = block.content,
                         onCopy = onCodeCopied
                     )
+                }
+                is MdBlock.Diagram -> {
+                    VisualDiagramCard(title = block.title, steps = block.steps, onCopy = onCodeCopied)
+                }
+                is MdBlock.Chart -> {
+                    VisualChartCard(title = block.title, bars = block.bars)
+                }
+                is MdBlock.Callout -> {
+                    CalloutCard(title = block.title, body = block.body)
                 }
                 is MdBlock.Table -> {
                     MarkdownTable(headers = block.headers, rows = block.rows)
@@ -329,14 +364,31 @@ private fun parseMarkdownBlocks(input: String): List<MdBlock> {
 
         if (trimmed.startsWith("```")) {
             flushParagraph()
-            val lang = trimmed.removePrefix("```").trim()
+            val lang = trimmed.removePrefix("```").trim().lowercase()
             val codeLines = mutableListOf<String>()
             i++
             while (i < lines.size && !lines[i].trim().startsWith("```")) {
                 codeLines.add(lines[i])
                 i++
             }
-            blocks.add(MdBlock.Code(lang, codeLines.joinToString("\n")))
+            when (lang) {
+                "diagram" -> {
+                    val parsed = parseDiagramBlock(codeLines)
+                    if (parsed.steps.isNotEmpty()) blocks.add(parsed)
+                }
+                "chart" -> {
+                    val parsed = parseChartBlock(codeLines)
+                    if (parsed.bars.isNotEmpty()) blocks.add(parsed)
+                }
+                "callout" -> {
+                    val parsed = parseCalloutBlock(codeLines)
+                    if (parsed.body.isNotBlank()) blocks.add(parsed)
+                }
+                "followup" -> {
+                    // Rendered separately as interactive chips beneath the reply
+                }
+                else -> blocks.add(MdBlock.Code(lang, codeLines.joinToString("\n")))
+            }
             i++
             continue
         }
@@ -489,6 +541,315 @@ private fun highlightCode(code: String): AnnotatedString = buildAnnotatedString 
     if (last < code.length) {
         withStyle(SpanStyle(color = CodeDefault)) {
             append(code.substring(last))
+        }
+    }
+}
+
+private fun parseDiagramBlock(rawLines: List<String>): MdBlock.Diagram {
+    var title = "Visual Overview"
+    val steps = mutableListOf<Pair<String, String>>()
+    rawLines.map { it.trim() }.filter { it.isNotEmpty() }.forEach { line ->
+        if (line.startsWith("Title:", ignoreCase = true)) {
+            title = line.substringAfter(":").trim().ifBlank { title }
+        } else {
+            val cleaned = line.removePrefix("-").removePrefix("*").removePrefix("•").trim()
+            val parts = cleaned.split(Regex("\\s*(?:->|→|=>|:)\\s*"), limit = 2)
+            if (parts.size == 2) {
+                steps.add(parts[0].trim() to parts[1].trim())
+            } else {
+                steps.add(cleaned to "")
+            }
+        }
+    }
+    return MdBlock.Diagram(title = title, steps = steps)
+}
+
+private fun parseChartBlock(rawLines: List<String>): MdBlock.Chart {
+    var title = "Visual Comparison"
+    val bars = mutableListOf<Triple<String, Float, String>>()
+    val numRegex = Regex("-?\\d+(?:[.,]\\d+)?")
+    rawLines.map { it.trim() }.filter { it.isNotEmpty() }.forEach { line ->
+        if (line.startsWith("Title:", ignoreCase = true)) {
+            title = line.substringAfter(":").trim().ifBlank { title }
+        } else {
+            val parts = line.split("|", limit = 2)
+            if (parts.size == 2) {
+                val label = parts[0].trim().removePrefix("-").removePrefix("•").trim()
+                val rawVal = parts[1].trim()
+                val numeric = numRegex.find(rawVal.replace(",", ""))?.value?.toFloatOrNull() ?: 0f
+                if (label.isNotEmpty() && numeric > 0f) {
+                    bars.add(Triple(label, numeric, rawVal))
+                }
+            }
+        }
+    }
+    return MdBlock.Chart(title = title, bars = bars)
+}
+
+private fun parseCalloutBlock(rawLines: List<String>): MdBlock.Callout {
+    var title = "Key Takeaway"
+    val bodyLines = mutableListOf<String>()
+    rawLines.map { it.trim() }.filter { it.isNotEmpty() }.forEach { line ->
+        if (line.startsWith("Title:", ignoreCase = true) && bodyLines.isEmpty()) {
+            title = line.substringAfter(":").trim().ifBlank { title }
+        } else {
+            bodyLines.add(line)
+        }
+    }
+    return MdBlock.Callout(title = title, body = bodyLines.joinToString("\n"))
+}
+
+@Composable
+private fun VisualDiagramCard(
+    title: String,
+    steps: List<Pair<String, String>>,
+    onCopy: () -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AccountTree,
+                            contentDescription = "Diagram",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        val plain = buildString {
+                            appendLine(title)
+                            steps.forEachIndexed { idx, (label, desc) ->
+                                appendLine(if (desc.isBlank()) "${idx + 1}. $label" else "${idx + 1}. $label -> $desc")
+                            }
+                        }.trim()
+                        clipboard.setText(AnnotatedString(plain))
+                        onCopy()
+                    },
+                    modifier = Modifier.testTag("copy_diagram_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy diagram",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            steps.forEachIndexed { index, (label, desc) ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.width(28.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${index + 1}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
+                        if (index < steps.lastIndex) {
+                            Box(
+                                modifier = Modifier
+                                    .width(2.dp)
+                                    .height(if (desc.isNotBlank()) 30.dp else 18.dp)
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.4f))
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(bottom = if (index < steps.lastIndex) 8.dp else 0.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (desc.isNotBlank()) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = desc,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VisualChartCard(
+    title: String,
+    bars: List<Triple<String, Float, String>>
+) {
+    val maxVal = remember(bars) { bars.maxOfOrNull { it.second }?.coerceAtLeast(1f) ?: 1f }
+    val palette = listOf(
+        MaterialTheme.colorScheme.primary,
+        MaterialTheme.colorScheme.secondary,
+        MaterialTheme.colorScheme.tertiary,
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
+        MaterialTheme.colorScheme.secondary.copy(alpha = 0.75f)
+    )
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.secondaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.BarChart,
+                        contentDescription = "Chart",
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            bars.forEachIndexed { idx, (label, value, rawValue) ->
+                val fraction = (value / maxVal).coerceIn(0.06f, 1f)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = rawValue,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(fraction)
+                                .height(10.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(palette[idx % palette.size])
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CalloutCard(title: String, body: String) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Lightbulb,
+                contentDescription = "Key takeaway",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = parseInlineMarkdown(
+                        body,
+                        MaterialTheme.colorScheme.surface,
+                        MaterialTheme.colorScheme.onSurface
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
         }
     }
 }

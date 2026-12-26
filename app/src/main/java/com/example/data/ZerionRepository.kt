@@ -196,11 +196,37 @@ class ZerionRepository(
         }
     }
 
+    fun newConversationId(): String? = try {
+        val uid = auth.currentUser?.uid ?: return null
+        userDoc(uid).collection("conversations").document().id
+    } catch (_: Exception) {
+        null
+    }
+
+    fun newMessageId(conversationId: String): String? = try {
+        val uid = auth.currentUser?.uid ?: return null
+        userDoc(uid).collection("conversations").document(conversationId)
+            .collection("messages").document().id
+    } catch (_: Exception) {
+        null
+    }
+
     suspend fun createConversation(title: String, firstPreview: String = ""): Result<String> {
-        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/conversations"
+        val id = newConversationId() ?: return Result.failure(
+            IllegalStateException("User must be signed in with Google before accessing Firestore.")
+        )
+        return createConversationWithId(id, title, firstPreview)
+    }
+
+    suspend fun createConversationWithId(
+        conversationId: String,
+        title: String,
+        firstPreview: String = ""
+    ): Result<String> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/conversations/$conversationId"
         return try {
             val uid = requireUserId()
-            val docRef = userDoc(uid).collection("conversations").document()
+            val docRef = userDoc(uid).collection("conversations").document(conversationId)
             docPath = docRef.path
             val safeTitle = title.trim().ifBlank { "New Chat" }.take(120)
             val payload = mapOf(
@@ -281,14 +307,16 @@ class ZerionRepository(
         attachmentName: String? = null,
         attachmentMimeType: String? = null,
         hasImage: Boolean = false,
-        modelUsed: String? = null
+        modelUsed: String? = null,
+        messageId: String? = null
     ): Result<String> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/conversations/$conversationId/messages"
         return try {
             val uid = requireUserId()
             require(role == "user" || role == "model") { "Invalid message role: $role" }
-            val docRef = userDoc(uid).collection("conversations").document(conversationId)
-                .collection("messages").document()
+            val messagesCol = userDoc(uid).collection("conversations").document(conversationId)
+                .collection("messages")
+            val docRef = if (!messageId.isNullOrBlank()) messagesCol.document(messageId) else messagesCol.document()
             docPath = docRef.path
             val payload = mutableMapOf<String, Any>(
                 "userId" to uid,
